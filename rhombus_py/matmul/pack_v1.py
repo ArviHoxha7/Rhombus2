@@ -8,7 +8,6 @@ column of ``A @ B`` directly.  The result of each column is encoded
 and encrypted using the provided context.
 """
 
-# rhombus_py/matmul/pack_v1.py
 from __future__ import annotations
 
 import numpy as np
