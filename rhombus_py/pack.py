@@ -17,32 +17,15 @@ This module provides two core utilities used by the Rhombus routines:
 """
 
 from __future__ import annotations
-
 from typing import List, Sequence
-
 from math import log2
 
 from .he_context import Ciphertext, HEContext
 
-
+# ----------------------------------------------------------------------
+# Helper: rotation offsets used by classical reduce-sum (for benchmarks)
+# ----------------------------------------------------------------------
 def reduce_sum_rotations(nslots: int) -> List[int]:
-    """Return the list of rotation offsets for a full slot reduction.
-
-    The classical approach for summing all slots of an N‑slot vector
-    uses a binary tree pattern: rotate by 1 and add, rotate by 2 and
-    add, rotate by 4 and add, and so on until half of the vector has
-    been covered.  The number of rotations is therefore ``log2(nslots)``.
-
-    Parameters
-    ----------
-    nslots : int
-        The number of slots in the ciphertext.  Must be a power of two.
-
-    Returns
-    -------
-    list of int
-        The positive rotation offsets required to sum all slots.
-    """
     if nslots <= 1:
         return []
     shifts = []
@@ -53,55 +36,26 @@ def reduce_sum_rotations(nslots: int) -> List[int]:
     return shifts
 
 
-def pack_rlwes(ctx: HEContext, cts: Sequence[Ciphertext], h: int) -> Ciphertext:
-    """Pack multiple ciphertexts into one according to the PackRLWEs mapping.
-
-    Given ``m = len(cts)`` input ciphertexts, where ``m`` is a power of
-    two, this function interleaves the first ``2**h`` coefficients of
-    each ciphertext into a single output ciphertext of dimension
-    ``ctx.nslots``.  The mapping is taken from Proposition 1 of the
-    Rhombus paper:
-    where (N =) ``ctx.nslots`` and (m = 2^ell).  Coefficients outside of
-    these positions are set to zero.
-
-    Parameters
-    ----------
-    ctx : HEContext
-        The homomorphic context, which provides the slot count.
-    cts : sequence of Ciphertext
-        The ciphertexts to pack.  The number of ciphertexts must be a
-        power of two and satisfy (m * 2^h le N).
-    h : int
-        The exponent controlling how many coefficients from each input
-        ciphertext are retained.  ``2**h`` coefficients are kept.
-
-    Returns
-    -------
-    Ciphertext
-        The packed ciphertext.  Its length is ``ctx.nslots``.
-    """
+# ----------------------------------------------------------------------
+# Reference (direct) mapping: compute target indices in one shot.
+# Useful for tests/debug. Not used by op-count benchmarks.
+# ----------------------------------------------------------------------
+def pack_rlwes_direct(ctx: HEContext, cts: Sequence[Ciphertext], h: int) -> Ciphertext:
     m = len(cts)
     if m == 0:
         raise ValueError("At least one ciphertext is required for packing")
-    # m must be a power of two.
     if m & (m - 1) != 0:
         raise ValueError("Number of ciphertexts must be a power of two")
+
     nslots = ctx.nslots
-    # Compute ell such that m = 2**ell.
     ell = int(log2(m))
-    # Number of coefficients to copy from each ciphertext.
-    num_coeffs = 1 << h  # 2**h
-    # Sanity check that the mapping fits within the available slots.
+    num_coeffs = 1 << h
     if (m << h) > nslots:
-        raise ValueError("Not enough slots to pack the given ciphertexts with h={h}")
-    # Prepare an output array initialised to zeros.
+        # BUGFIX: add f-string so {h} prints.
+        raise ValueError(f"Not enough slots to pack the given ciphertexts with h={h}")
+
     out = [0.0] * nslots
-    # Precompute scaling factor m = 2**ell.
-    scale = m
-    # Map the selected coefficients from each input to the output.
-    # For each input j and for each k in [0, 2**h), take the coefficient at
-    # position (N/2**h) * k in the input and place scale * value at
-    # position (N/2**h) * k + (N/2**(h+ell)) * j in the output.
+    scale = m  # 2**ell
     step_k = nslots // (1 << h)
     step_j = nslots // (1 << (h + ell))
     for j, ct in enumerate(cts):
@@ -113,4 +67,60 @@ def pack_rlwes(ctx: HEContext, cts: Sequence[Ciphertext], h: int) -> Ciphertext:
     return Ciphertext(out, length=None)
 
 
-__all__ = ["reduce_sum_rotations", "pack_rlwes"]
+# ----------------------------------------------------------------------
+# Algorithm 1 (PackRLWEs) via automorphisms (rotations) + adds.
+# This mirrors the binary tree packing so op counters reflect reality.
+# ----------------------------------------------------------------------
+def pack_rlwes(ctx: HEContext, cts: Sequence[Ciphertext], h: int) -> Ciphertext:
+    """
+    Algorithm 1: PackRLWEs using rotate + add.
+
+    For m = len(cts) = 2**ell and h >= 0:
+      - Keep only coeffs at indices k * (N/2**h) from each input,
+      - rotate the j-th input LEFT by j * (N/2**(h+ell)),
+      - add all together,
+      - scale by m.
+    """
+    m = len(cts)
+    if m == 0:
+        raise ValueError("At least one ciphertext is required for packing")
+    if m & (m - 1) != 0:
+        raise ValueError("Number of ciphertexts must be a power of two")
+
+    n = ctx.nslots
+    ell = (m.bit_length() - 1)
+    num_coeffs = 1 << h
+    if (m << h) > n:
+        raise ValueError(f"Not enough slots to pack the given ciphertexts with h={h}")
+
+    # Live coefficient stride and interleave stride
+    step_k = n // (1 << h)           # positions we keep: 0, step_k, 2*step_k, ...
+    step_j = n // (1 << (h + ell))   # per-input offset in the final layout
+
+    # Build plaintext mask that keeps only multiples of step_k
+    mask = [0.0] * n
+    for k in range(num_coeffs):
+        mask[step_k * k] = 1.0
+    mask_pt = ctx.encode(mask)
+
+    # Helper: rotate LEFT by s (i -> i + s mod n) using the context's rotate()
+    # which usually rotates RIGHT by the given amount.
+    def rot_left(ct: Ciphertext, s: int) -> Ciphertext:
+        s = s % n
+        if s == 0:
+            return ct
+        # right-rotate by n - s == left-rotate by s
+        return ctx.rotate(ct, (n - s) % n)
+
+    # Mask, rotate-left by j*step_j, and add
+    acc: Ciphertext | None = None
+    for j, ct in enumerate(cts):
+        masked = ctx.mul_pt(ct, mask_pt)
+        rotated = rot_left(masked, j * step_j)
+        acc = rotated if acc is None else ctx.add(acc, rotated)
+
+    # Scale by m (2**ell) as per Algorithm 1's effect
+    scale_all = ctx.encode([float(m)] * n)
+    out = ctx.mul_pt(acc, scale_all)
+    return out
+

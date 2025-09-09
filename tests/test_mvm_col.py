@@ -9,44 +9,28 @@ row‑major variant.  Operation counters are also checked to remain
 unchanged.
 """
 
+# tests/test_mvm_col.py
 import numpy as np
+import numpy.testing as npt
+from rhombus_py.he_context import HEContext
+from rhombus_py.mvm_expand import mvm_col
 
-from rhombus_py import HEContext, mvm_column_major, mvm_row_major, OpCounter
+def test_mvm_col_small_exact():
+    ctx = HEContext(nslots=256)
+    A = np.array([[1., 2., 3., 4.],
+                  [0.5, -1., 0., 2.],
+                  [3., 3., 3., 3.],
+                  [0., 0., 1., 0.]], dtype=float)
+    v = np.array([1., 0.5, -2., 3.], dtype=float)
+    ct = mvm_col(ctx, A, v)
+    y = ctx.decrypt(ct, length=A.shape[0])
+    npt.assert_allclose(y, A @ v, rtol=0, atol=1e-9)
 
+def test_mvm_col_padding_groups():
+    ctx = HEContext(nslots=512)
+    A = np.random.randn(10, 8)
+    v = np.random.randn(8)
+    ct = mvm_col(ctx, A, v)
+    y = ctx.decrypt(ct, length=A.shape[0])
+    npt.assert_allclose(y, A @ v, rtol=0, atol=1e-8)
 
-def _run_case(m: int, n: int) -> None:
-    rng = np.random.default_rng(seed=123)
-    A = rng.standard_normal((m, n))
-    v = rng.standard_normal(n)
-    ctx = HEContext(preset="balanced")
-    ct_col = mvm_column_major(ctx, A, v)
-    res_col = ctx.decrypt(ct_col, length=m)
-    # Reference using row‑major routine
-    ct_row = mvm_row_major(ctx, A, v)
-    res_row = ctx.decrypt(ct_row, length=m)
-    assert np.allclose(res_col[:m], res_row[:m], atol=1e-6)
-    # Check against direct oracle
-    oracle = A.dot(v)
-    assert np.allclose(res_col[:m], oracle, atol=1e-6)
-    # Operation counter remains zero
-    counter = OpCounter()
-    ctx2 = HEContext(preset="balanced", op_counter=counter)
-    _ = ctx2.decrypt(mvm_column_major(ctx2, A, v), length=m)
-    assert counter.rotations == 0
-    assert counter.mul_pt == 0
-    assert counter.mul_ct == 0
-    assert counter.add == 0
-
-
-def test_col_tall():
-    # Tall matrix (m > n)
-    _run_case(6, 2)
-
-
-def test_col_wide():
-    # Wide matrix (m < n)
-    _run_case(3, 5)
-
-
-def test_col_square():
-    _run_case(5, 5)

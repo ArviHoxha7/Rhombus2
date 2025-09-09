@@ -11,36 +11,28 @@ indices based on the matrix dimensions and the available slots.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+from dataclasses import dataclass
 
+@dataclass
+class SPPPlan:
+    ell: int    # tree depth where m = 2**ell
+    split: int  # split level (0..ell); near ell//2
 
-def plan_spp(r: int, c: int, nslots: int) -> Dict[str, Any]:
-    """Return a dummy SPP plan.
+def plan_spp(m: int) -> SPPPlan:
+    # m must be a power of two
+    if m <= 0 or (m & (m - 1)) != 0:
+        raise ValueError("SPP requires m to be a power of two")
+    ell = m.bit_length() - 1
+    split = ell // 2
+    return SPPPlan(ell=ell, split=split)
 
-    In a real implementation this function would analyse the matrix
-    dimensions ``r`` and ``c`` along with the slot count ``nslots`` to
-    choose an optimal split point ``u`` and precompute the necessary
-    rotation indices.  Here we return a dictionary with default
-    settings indicating that no split point is used.  The returned
-    structure is left intentionally simple – callers should not rely on
-    any particular fields being present.
-
-    Parameters
-    ----------
-    r : int
-        Number of rows in the matrix.
-    c : int
-        Number of columns in the matrix.
-    nslots : int
-        Number of slots available in the context.
-
-    Returns
-    -------
-    dict
-        A dummy plan with a single key ``'split_point'`` set to
-        ``None``.
-    """
-    return {"split_point": None}
+def rotate_cache(ctx, ct, offsets: set[int]) -> dict[int, any]:
+    """Precompute and cache ctx.rotate(ct, off) for given offsets."""
+    cache = {}
+    n = ctx.nslots
+    for off in offsets:
+        cache[off] = ctx.rotate(ct, off % n)
+    return cache
 
 
 __all__ = ["plan_spp"]
