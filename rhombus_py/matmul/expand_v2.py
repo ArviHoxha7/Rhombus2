@@ -1,9 +1,8 @@
-# rhombus_py/matmul/expand_v2.py
 from __future__ import annotations
 import numpy as np
 from typing import List
 from ..he_context import HEContext, Ciphertext
-from ..mvm_expand import mvm_col
+from ..mvm import mvm_row
 
 def expand_v2(ctx: HEContext, A: np.ndarray, B: np.ndarray, *, use_spp: bool = True) -> List[Ciphertext]:
     if not isinstance(A, np.ndarray):
@@ -17,7 +16,8 @@ def expand_v2(ctx: HEContext, A: np.ndarray, B: np.ndarray, *, use_spp: bool = T
     outputs: List[Ciphertext] = []
     for j in range(n):
         v = B[:, j]
-        outputs.append(mvm_col(ctx, A, v, use_spp=use_spp))
+        outputs.append(mvm_row(ctx, A, v, use_spp=use_spp))
     return outputs
 
 __all__ = ["expand_v2"]
+

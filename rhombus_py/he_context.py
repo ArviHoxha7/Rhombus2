@@ -100,7 +100,17 @@ class HEContext:
         self.op_counter = op_counter
         self.ops = op_counter  # alias some callers use
 
+        # Generate public/secret key pair
         self._keys = cc.KeyGen()
+        # For ciphertext-ciphertext multiplication (mul_ct) we need
+        # relinearization keys. Without these EvalMult will throw if
+        # EvalMultKeyGen has not been called. Generate once here using the
+        # secret key.  This ensures mul_ct works out-of-the-box for naive
+        # homomorphic pipelines.
+        cc.EvalMultKeyGen(self._keys.secretKey)
+
+        # Track which rotation keys have been generated. Rotation
+        # keys are generated lazily on demand for a given shift.
         self._rotations_generated: set[int] = set()
 
     # -------------------- Op counting helper --------------------

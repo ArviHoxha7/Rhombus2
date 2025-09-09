@@ -13,6 +13,16 @@ from rhombus_py.matmul.expand_v1 import expand_v1
 from rhombus_py.matmul.expand_v2 import expand_v2
 
 def write_csv(path: str, header: list[str], rows: list[list]):
+    """
+    Write results to a CSV file, creating the parent directory if needed.
+    Without ensuring the directory exists, writing to a nested path would
+    raise FileNotFoundError.  This helper mirrors the behaviour in other
+    scripts by always creating the directory.
+    """
+    import os
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(header)

@@ -1,0 +1,2 @@
+mode,variant,m,k,n,rotations,mul_pt,mul_ct,adds,time_s
+matmul,expand_v1,256,64,64,0,32768,0,32704,464.7654936313629

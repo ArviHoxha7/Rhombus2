@@ -1,4 +1,3 @@
-# rhombus_py/matmul/expand_v1.py
 from __future__ import annotations
 import numpy as np
 from typing import List
