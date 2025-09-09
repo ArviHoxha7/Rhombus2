@@ -24,14 +24,17 @@ class OpCounter:
     """
 
     def __init__(self) -> None:
-        # Total number of rotations (automorphisms).
-        self.rotations: int = 0
-        # Total number of ciphertext–plaintext multiplications.
-        self.mul_pt: int = 0
-        # Total number of ciphertext–ciphertext multiplications.
-        self.mul_ct: int = 0
-        # Total number of ciphertext additions.
-        self.add: int = 0
+        self.rotations = 0
+        self.mul_pt = 0
+        self.mul_ct = 0
+        self.adds = 0
 
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "rotations": self.rotations,
+            "mul_pt": self.mul_pt,
+            "mul_ct": self.mul_ct,
+            "adds": self.adds,
+        }
 
 __all__ = ["OpCounter"]

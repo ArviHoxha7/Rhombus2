@@ -8,47 +8,36 @@ column of ``A @ B`` directly.  The result of each column is encoded
 and encrypted using the provided context.
 """
 
+# rhombus_py/matmul/pack_v1.py
 from __future__ import annotations
 
-from typing import Sequence, List
-
 import numpy as np
+from typing import List
+from ..he_context import HEContext, Ciphertext
+from ..mvm import mvm_row
 
-from ..he_context import HEContext, Plaintext, Ciphertext
-
-
-def pack_v1(ctx: HEContext, A: Sequence[Sequence[float]] | np.ndarray, B: Sequence[Sequence[float]] | np.ndarray) -> List[Ciphertext]:
-    """Compute ``A @ B`` and return encrypted columns.
-
-    Parameters
-    ----------
-    ctx : HEContext
-        The homomorphic context.
-    A : array‑like of shape (m, k)
-        The left‑hand matrix.
-    B : array‑like of shape (k, n)
-        The right‑hand matrix.
-
-    Returns
-    -------
-    list of Ciphertext
-        A list of ``n`` ciphertexts, each encoding one column of the
-        matrix product.  Each ciphertext contains ``ctx.nslots``
-        coefficients; only the first ``m`` are meaningful.
+def pack_v1(ctx: HEContext, A: np.ndarray, B: np.ndarray) -> List[Ciphertext]:
     """
-    A_arr = np.asarray(A, dtype=float)
-    B_arr = np.asarray(B, dtype=float)
-    # Compute the product using NumPy for efficiency.
-    C_arr = A_arr.dot(B_arr)
-    m, n = C_arr.shape
-    result: List[Ciphertext] = []
+    Algorithm 3, V1 (row-major driven):
+      - For each column j of B, compute A @ B[:, j] using row-major MVM.
+      - Return a list of ciphertexts, each decryptable with length=m (rows of A).
+    """
+    if not isinstance(A, np.ndarray):
+        A = np.asarray(A, dtype=float)
+    if not isinstance(B, np.ndarray):
+        B = np.asarray(B, dtype=float)
+
+    m, kA = A.shape
+    kB, n = B.shape
+    if kA != kB:
+        raise ValueError(f"Inner dimensions mismatch: A is {A.shape}, B is {B.shape}")
+
+    cols: List[Ciphertext] = []
     for j in range(n):
-        col = C_arr[:, j]
-        pt = ctx.encode(col.tolist())
-        ct = ctx.encrypt(pt)
-        ct.length = m
-        result.append(ct)
-    return result
+        v = B[:, j]
+        ct = mvm_row(ctx, A, v, use_spp=True)
+        cols.append(ct)
+    return cols
 
 
 __all__ = ["pack_v1"]
