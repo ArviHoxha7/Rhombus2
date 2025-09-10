@@ -9,12 +9,14 @@ Public API:
   - rotate(ct, shift), rotate_left, rotate_right
   - mul_pt(ct, pt), mul_ct(ct1, ct2), add(ct1, ct2), add_plain(ct, pt)
   - zero_ciphertext() -> Ciphertext
+  - fast_rotation_precompute(ct) / fast_rotate_with_precomp(ct, shift, digits)
+  - begin_hoisted(ct) -> HoistedRotator: reuse digit decomposition across many rotations
 
-Rotation: positive shift rotates LEFT; right by p == left by (N - p) % N.
+Rotation semantics: positive shift rotates LEFT; right by p == left by (N - p) % N.
 """
 from __future__ import annotations
 
-from typing import Iterable, Optional, Any, Sequence
+from typing import Iterable, Optional, Any, Sequence, Dict, Tuple
 import numpy as np
 
 try:
@@ -49,7 +51,7 @@ class Ciphertext:
         inner is a plain list/array (legacy toy path), return it directly.
         """
         if self._ctx_ref is None:
-            # --- NEW: legacy support when inner is just a Python sequence ---
+            # --- legacy support when inner is just a Python sequence ---
             from numpy import ndarray  # local import to avoid hard dep
             if isinstance(self.inner, (list, tuple, ndarray)):
                 return list(self.inner)
@@ -102,16 +104,14 @@ class HEContext:
 
         # Generate public/secret key pair
         self._keys = cc.KeyGen()
-        # For ciphertext-ciphertext multiplication (mul_ct) we need
-        # relinearization keys. Without these EvalMult will throw if
-        # EvalMultKeyGen has not been called. Generate once here using the
-        # secret key.  This ensures mul_ct works out-of-the-box for naive
-        # homomorphic pipelines.
+        # For ciphertext-ciphertext multiplication (mul_ct) we need relinearization keys.
         cc.EvalMultKeyGen(self._keys.secretKey)
 
-        # Track which rotation keys have been generated. Rotation
-        # keys are generated lazily on demand for a given shift.
+        # Track which rotation keys have been generated. Rotation keys are generated lazily.
         self._rotations_generated: set[int] = set()
+
+        # Hoist cache: map ciphertext identity -> (digits_ct, cyclotomic_m)
+        self._hoist_cache: Dict[int, Tuple[Any, int]] = {}
 
     # -------------------- Op counting helper --------------------
     def _bump(self, what: str):
@@ -186,7 +186,7 @@ class HEContext:
         zeros = [0.0] * self.nslots
         return self.encrypt(self.encode(zeros))
 
-    # -------------------- Homomorphic primitives --------------------
+    # -------------------- Rotation-key helper --------------------
     def _ensure_rotkey(self, shift: int):
         s = shift % self.nslots
         if s == 0 or s in self._rotations_generated:
@@ -194,13 +194,98 @@ class HEContext:
         self.cc.EvalRotateKeyGen(self._keys.secretKey, [s])
         self._rotations_generated.add(s)
 
-    def rotate(self, ct: Ciphertext | Sequence[float], shift: int) -> Ciphertext:
+    # -------------------- Cyclotomic order helper --------------------
+    def _get_cyclotomic_order(self) -> int:
+        # Prefer a first-class API if available
+        try:
+            m = self.cc.GetCyclotomicOrder()  # type: ignore[attr-defined]
+            if isinstance(m, int) and m > 0:
+                return m
+        except Exception:
+            pass
+        # Fallbacks commonly valid for CKKS (power-of-two cyclotomic)
+        try:
+            rd = self.cc.GetRingDimension()  # type: ignore[attr-defined]
+            if isinstance(rd, int) and rd > 0:
+                return 2 * rd
+        except Exception:
+            pass
+        # Last resort: assume m = 2 * nslots
+        return 2 * self.nslots
+
+    # -------------------- Hoisted rotation helpers (public) --------------------
+    def fast_rotation_precompute(self, ct: Ciphertext | Sequence[float]) -> Ciphertext:
+        base = self._as_ct(ct)
+        digits = self.cc.EvalFastRotationPrecompute(base.inner)
+        return Ciphertext(digits, length=base.length, ctx_ref=self)
+
+    def fast_rotate_with_precomp(self, ct: Ciphertext | Sequence[float], shift: int, digits: Ciphertext) -> Ciphertext:
         base = self._as_ct(ct)
         s = shift % self.nslots
         if s == 0:
             return Ciphertext(base.inner, length=base.length, ctx_ref=self)
         self._ensure_rotkey(s)
-        out = self.cc.EvalRotate(base.inner, s)
+        m = self._get_cyclotomic_order()
+        try:
+            out = self.cc.EvalFastRotation(base.inner, s, m, digits.inner)
+        except Exception:
+            # Fallback: non-hoisted rotate
+            out = self.cc.EvalRotate(base.inner, s)
+        self._bump("rotations")
+        return Ciphertext(out, length=base.length, ctx_ref=self)
+
+    class HoistedRotator:
+        """Lightweight helper: reuse digit decomposition across many rotations of the same base CT."""
+        def __init__(self, outer: "HEContext", base: Ciphertext):
+            self._outer = outer
+            self._base = base
+            self._digits = outer.fast_rotation_precompute(base)
+
+        def rotate_left(self, shift: int) -> Ciphertext:
+            return self._outer.fast_rotate_with_precomp(self._base, shift, self._digits)
+
+        def rotate_right(self, shift: int) -> Ciphertext:
+            s = (self._outer.nslots - (shift % self._outer.nslots)) % self._outer.nslots
+            return self.rotate_left(s)
+
+    def begin_hoisted(self, ct: Ciphertext | Sequence[float]) -> "HEContext.HoistedRotator":
+        base = self._as_ct(ct)
+        return HEContext.HoistedRotator(self, base)
+
+    # -------------------- Homomorphic primitives --------------------
+    def rotate(self, ct: Ciphertext | Sequence[float], shift: int) -> Ciphertext:
+        """
+        Rotate LEFT by 'shift'. This implementation uses hoisted automorphisms automatically:
+          * cache a digit decomposition for the given base ciphertext,
+          * perform fast rotation with the cached digits,
+          * fallback to classic EvalRotate if fast-path is unavailable.
+        """
+        base = self._as_ct(ct)
+        s = shift % self.nslots
+        if s == 0:
+            return Ciphertext(base.inner, length=base.length, ctx_ref=self)
+
+        self._ensure_rotkey(s)
+
+        # Try hoisted path with a small per-context cache keyed by ciphertext identity
+        key = id(base.inner)
+        digits, m = self._hoist_cache.get(key, (None, None))  # type: ignore[assignment]
+        if digits is None:
+            try:
+                digits = self.cc.EvalFastRotationPrecompute(base.inner)
+                m = self._get_cyclotomic_order()
+                self._hoist_cache[key] = (digits, m)  # cache for subsequent rotations
+            except Exception:
+                digits = None  # ensure fallback below
+
+        if digits is not None:
+            try:
+                out = self.cc.EvalFastRotation(base.inner, s, m, digits)  # type: ignore[arg-type]
+            except Exception:
+                out = self.cc.EvalRotate(base.inner, s)
+        else:
+            out = self.cc.EvalRotate(base.inner, s)
+
         self._bump("rotations")
         return Ciphertext(out, length=base.length, ctx_ref=self)
 
@@ -237,4 +322,3 @@ class HEContext:
         out = self.cc.EvalAdd(base.inner, pt.inner)
         self._bump("adds")
         return Ciphertext(out, length=base.length, ctx_ref=self)
-
