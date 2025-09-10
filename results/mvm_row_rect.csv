@@ -1,0 +1,2 @@
+mode,algo,rows,cols,rotations,mul_pt,mul_ct,adds,time_s
+mvm,row,512,64,0,1024,0,1023,12.864580631256104
