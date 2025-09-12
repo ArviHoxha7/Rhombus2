@@ -1,33 +1,37 @@
 # RhombusPy: Fast Homomorphic Matrix–Vector and Matrix–Matrix Multiplication
 
-RhombusPy is a Python library that implements the **Rhombus** protocol for efficient matrix–vector (MVM) and matrix–matrix (matmul) operations using fully homomorphic encryption (FHE).  The protocol uses RLWE‑based FHE with **coefficient encoding**, so that vectors and matrices are packed into the coefficients of plaintext polynomials.  Homomorphic operations are limited to element‑wise plaintext–ciphertext multiplication and automorphisms (cyclic rotations); automorphisms introduce additive noise and are more expensive than additions【24297980198819†L620-L637】.
+RhombusPy is a Python library that implements the **Rhombus** protocol for efficient matrix–vector (MVM) and matrix–matrix (matmul) operations using fully homomorphic encryption (FHE). The protocol uses RLWE-based FHE with **coefficient encoding**, so that vectors and matrices are packed into the coefficients of plaintext polynomials. Homomorphic operations are limited to element-wise plaintext–ciphertext multiplication and automorphisms (cyclic rotations); automorphisms introduce additive noise and are more expensive than additions.
 
 ## Motivation
 
-When computing an encrypted product `W·v`, a straightforward MVM packs each matrix row in its own ciphertext and computes a dot product with an encrypted vector.  This naive approach requires **O(r)** homomorphic plaintext‑ciphertext multiplications (`HomMulPt`) and automorphisms per row.  However, if the number of columns `c` is smaller than the ciphertext size `N`, the unused slots can be exploited by packing `N/c` rows of `W` into one plaintext and computing `N/c` inner products at once.  This **input‑packing** technique reduces the number of `HomMulPt` calls from `r` to `r·c/N`【24297980198819†L737-L744】.  RhombusPy implements this packing as well as an advanced **split‑point picking** (SPP) technique that further reduces the number of rotations.
+When computing an encrypted product $W \cdot v$, a straightforward MVM packs each matrix row in its own ciphertext and computes a dot product with an encrypted vector. This naive approach requires **$O(r)$** homomorphic plaintext-ciphertext multiplications (`HomMulPt`) and automorphisms per row. However, if the number of columns $c$ is smaller than the ciphertext size $N$, the unused slots can be exploited by packing $N/c$ rows of $W$ into one plaintext and computing $N/c$ inner products at once. This **input-packing** technique reduces the number of `HomMulPt` calls from $r$ to $r \cdot c / N$. RhombusPy implements this packing as well as an advanced **split-point picking** (SPP) technique that further reduces the number of rotations.
 
 ### Input–Output Packing
 
 In Rhombus, the rows of a matrix are divided into groups of size
 
-\[\text{rows\_per\_pt} = 2^h,\]
+$$
+\mathrm{rows_{pt}} = 2^h
+$$
 
-where `h` is chosen so that `rows_per_pt ≤ floor(N / c)` but is still a power of two.  Packing `N/c` rows together means that only `r·c/N` `HomMulPt` calls are required【24297980198819†L737-L744】.  The output of these partial products is then packed into a single ciphertext using the PackRLWEs algorithm.  Proposition 1 of the paper shows that the result coefficient at index
+where $h$ is chosen so that $rows\_per\_pt \le \lfloor N / c \rfloor$ but is still a power of two. Packing $N/c$ rows together means that only $r \cdot c / N$ `HomMulPt` calls are required. The output of these partial products is then packed into a single ciphertext using the PackRLWEs algorithm. Proposition 1 of the paper shows that the result coefficient at index
 
-\[\left(\frac{N}{2^h}\cdot k + \frac{N}{2^{h+\ell}}\cdot j\right)\]
+$$
+\left(\frac{N}{2^h} \cdot k + \frac{N}{2^{h+\ell}} \cdot j\right)
+$$
 
-contains the sum of the `k`‑th row within group `j`, where `m = 2^\ell` is the next power of two greater than or equal to the number of groups【24297980198819†L784-L787】.  In RhombusPy this mapping is implemented using `step_k = N/2^h` and `step_j = N/2^{h+\ell}`.
+contains the sum of the $k$-th row within group $j$, where $m = 2^\ell$ is the next power of two greater than or equal to the number of groups. In RhombusPy this mapping is implemented using $step\_k = N / 2^h$ and $step\_j = N / 2^{h+\ell}$.
 
-### Split‑Point Picking (SPP)
+### Split-Point Picking (SPP)
 
-Although input‑output packing reduces the number of `HomMulPt` calls, rotating each ciphertext after multiplication still dominates the running time.  **Split‑point picking** observes that the packed ciphertexts are products of different plaintexts with the *same* encrypted vector.  By separating the plaintext factors from the ciphertext, the rotations (`HomAut` operations) can be applied only once on the common ciphertext rather than on each product【24297980198819†L813-L819】.  As a result, SPP reduces the number of rotations from `O(m)` to `O(\sqrt{m})`, where `m` is the number of packed groups【24297980198819†L813-L819】.  RhombusPy supports two execution modes:
+Although input-output packing reduces the number of `HomMulPt` calls, rotating each ciphertext after multiplication still dominates the running time. **Split-point picking** observes that the packed ciphertexts are products of different plaintexts with the *same* encrypted vector. By separating the plaintext factors from the ciphertext, the rotations (`HomAut` operations) can be applied only once on the common ciphertext rather than on each product. As a result, SPP reduces the number of rotations from $O(m)$ to $O(\sqrt{m})$, where $m$ is the number of packed groups. RhombusPy supports two execution modes:
 
-- **Optimised SPP pipeline (`--spp`)** – plaintext groups are pre‑rotated by `j × step_j` before multiplication.  This eliminates ciphertext rotations during accumulation and dramatically reduces the total number of `HomAut` calls.
-- **Naive homomorphic pipeline (`--no-spp`)** – computes each `HomMulPt` result and then uses rotations to align the partial sums before adding them.  This pipeline is provided for benchmarking and uses more `HomAut` operations.
+- **Optimised SPP pipeline (`--spp`)** – plaintext groups are pre-rotated by $j \times step\_j$ before multiplication. This eliminates ciphertext rotations during accumulation and dramatically reduces the total number of `HomAut` calls.
+- **Naive homomorphic pipeline (`--no-spp`)** – computes each `HomMulPt` result and then uses rotations to align the partial sums before adding them. This pipeline is provided for benchmarking and uses more `HomAut` operations.
 
 ## Installation
 
-RhombusPy is distributed as a standard Python package.  To install it in editable (development) mode, run:
+RhombusPy is distributed as a standard Python package. To install it in editable (development) mode, run:
 
 ```bash
 pip install -e .
@@ -98,9 +102,7 @@ Split‑point picking reduces the number of rotations dramatically.  For example
 | Row‑major MVM    | 94.3    | 104.9      | 0 / 2 303               |
 | Column‑major MVM | 94.7    | 740.5      | 0 / 7 936               |
 
-The naive path must rotate each partial product into alignment before summing them, whereas SPP pre‑rotates the plaintexts and avoids ciphertext rotations altogether.  The runtime difference grows with matrix dimensions.  The following plot visualises the runtime gap for a 256×256 MVM:
 
-![Runtime comparison for 256×256 MVM (SPP vs. Naive)]({{file:file-ToruUhuPW6obn6tJYsNdjM}})
 
 ## Repository Structure
 
